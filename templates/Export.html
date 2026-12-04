@@ -1,0 +1,17 @@
+<form id="t-taskconnect-form" method="post" action="?plugin=taskconnect&amp;module=download" style="display:inline-block;margin:0">
+    <input type="hidden" name="taskconnect_token" value="{$taskconnect_selection.token|escape}">
+    <input type="hidden" name="hash" value="{$taskconnect_selection.hash|escape}">
+    <input type="hidden" name="filters" value="{$taskconnect_selection.filters|escape}">
+    <input type="hidden" name="order" value="{$taskconnect_selection.order|escape}">
+    <input type="hidden" name="selected_ids" value="">
+    <button type="submit" class="button small light-gray" title="Выгрузить выбранные задачи или текущий список">Скачать ZIP</button>
+</form>
+<script>
+    (function ($) {
+        $("#t-taskconnect-form").on("submit", function () {
+            var header = window.tasksHeader;
+            var ids = header && header.getSelectedTaskIds ? header.getSelectedTaskIds() : [];
+            this.elements.selected_ids.value = ids.join(",");
+        });
+    })(jQuery);
+</script>

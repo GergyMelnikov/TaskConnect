@@ -1,0 +1,322 @@
+<?php
+
+class tasksTaskconnectPluginApi
+{
+    private const METHODS = [
+        'methods' => ['get'],
+        'export' => ['get', 'post'],
+        'me' => ['get'],
+        'tasks.mine' => ['get'],
+        'tasks.list' => ['get'],
+        'tasks.get' => ['get'],
+        'attachments.upload' => ['post'],
+        'attachments.download' => ['get'],
+        'tasks.create' => ['post'],
+        'comments.create' => ['post'],
+        'comments.update' => ['post'],
+        'tasks.assign' => ['post'],
+        'tasks.forward' => ['post'],
+    ];
+
+    private $contactId;
+    private $taskId;
+
+    public function execute(): void
+    {
+        $path = trim(waRequest::server('PATH_INFO', '', 'string'), '/');
+        $action = waRequest::get('action', $path === '' ? 'export' : $path);
+        if (!is_string($action) || !isset(self::METHODS[$action])) {
+            throw new waException('Unknown TaskConnect action.', 404);
+        }
+        $method = waRequest::method();
+        if (!in_array($method, self::METHODS[$action], true)) {
+            wa()->getResponse()->addHeader('Allow', strtoupper(implode(', ', self::METHODS[$action])));
+            throw new waException('Method not allowed for this action.', 405);
+        }
+        if ($action === 'methods') {
+            $methods = [];
+            foreach (self::METHODS as $name => $verbs) {
+                $methods[] = [
+                    'action' => $name,
+                    'methods' => array_map('strtoupper', $verbs),
+                    'authorization_required' => $name !== 'methods',
+                ];
+            }
+            $this->sendJson(['methods' => $methods], 200);
+            return;
+        }
+        $status = 200;
+        try {
+            $restrictions = $this->authenticate($action);
+            if ($action === 'export') {
+                $this->export($method, $restrictions);
+                $status = wa()->getResponse()->getStatus();
+                return;
+            }
+            if ($action === 'attachments.download') {
+                $this->downloadAttachment($restrictions);
+                $status = wa()->getResponse()->getStatus();
+                return;
+            }
+
+            if ($action === 'attachments.upload') {
+                $data = tasksTaskconnectPluginAttachments::upload();
+                $status = 201;
+            } elseif ($method === 'get') {
+                $data = match ($action) {
+                    'me' => ['contact_id' => wa()->getUser()->getId()],
+                    'tasks.get' => $this->getTask($restrictions),
+                    default => $this->getTasks($action, waRequest::get(), $restrictions),
+                };
+            } else {
+                $data = (new tasksTaskconnectPluginMutations())->execute(
+                    $action,
+                    $this->getPostData(),
+                    $restrictions,
+                    $this->taskId
+                );
+                $status = in_array($action, ['tasks.create', 'comments.create'], true) ? 201 : 200;
+            }
+            $this->sendJson($data, $status);
+        } catch (Throwable $e) {
+            $status = $e instanceof waException && $e->getCode() >= 400 && $e->getCode() < 500
+                ? (int) $e->getCode() : 500;
+            throw $e;
+        } finally {
+            if ($this->contactId !== null) {
+                $this->audit($action, $status);
+            }
+        }
+    }
+
+    private function sendJson($data, int $status): void
+    {
+        $json = json_encode($this->attachmentUrls($data), JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+        wa()->getResponse()->setStatus($status)
+            ->addHeader('Content-Type', 'application/json; charset=utf-8')->sendHeaders();
+        echo $json;
+    }
+
+    private function attachmentUrls($value)
+    {
+        if ($value instanceof tasksApiAttachmentDto) {
+            $data = $value->jsonSerialize();
+            $url = wa()->getRootUrl(true) . 'wa-apps/tasks/plugins/taskconnect/api.php?action=attachments.download&id=' . $data['id'];
+            $data['download_url'] = $url;
+            $data['preview_url'] = $data['is_image'] ? $url : null;
+            return $data;
+        }
+        if ($value instanceof JsonSerializable) {
+            $value = $value->jsonSerialize();
+        }
+        return is_array($value) ? array_map([$this, 'attachmentUrls'], $value) : $value;
+    }
+
+    private function getTask(array $restrictions): tasksApiTaskDto
+    {
+        $this->taskId = (new tasksTaskconnectPluginInput(waRequest::get()))->id('task_id');
+        $collection = new tasksCollection([$this->taskId], ['check_rights' => true]);
+        $tasks = $collection->getTasks(tasksCollection::FIELDS_TO_GET, 0, 1);
+        $task = reset($tasks);
+        if (!$task || !tasksTaskconnectPluginTokens::allows($task, $restrictions)) {
+            throw new waException('Task not found or unavailable.', 404);
+        }
+        tasksHelper::workupTasksForView($tasks);
+        return tasksApiTaskDtoFactory::create(new tasksTask(reset($tasks)));
+    }
+
+    private function downloadAttachment(array $restrictions): void
+    {
+        $id = (new tasksTaskconnectPluginInput(waRequest::get()))->id('id');
+        $attachment = (new tasksAttachmentModel())->getById($id);
+        $task = $attachment ? (new tasksTaskModel())->getById($attachment['task_id']) : null;
+        if (!$task || !tasksTaskconnectPluginTokens::allows($task, $restrictions) || !(new tasksRights())->canViewTask($task)) {
+            throw new waException('Attachment not found or unavailable.', 404);
+        }
+        $this->taskId = (int) $task['id'];
+        $path = tasksHelper::getAttachPath($attachment);
+        if (!is_file($path) || !is_readable($path)) {
+            throw new waException('Attachment file not found.', 404);
+        }
+        wa()->getResponse()->addHeader('X-Content-Type-Options', 'nosniff');
+        waFiles::readFile($path, $attachment['name'], false);
+    }
+
+    private function getTasks(string $action, array $params, array $restrictions): array
+    {
+        $input = new tasksTaskconnectPluginInput($params);
+        $hash = $input->string('hash', $action === 'tasks.mine' ? 'inbox' : 'all', 4000);
+        $hash = trim(ltrim($hash, '#'), '/');
+        [$type, $value] = explode('/', $hash, 2) + [1 => ''];
+        $allowed = $action === 'tasks.mine'
+            ? ['inbox', 'outbox', 'favorites', 'hidden']
+            : ['all', 'inbox', 'outbox', 'favorites', 'hidden', 'urgent', 'unassigned', 'assigned',
+                'creator', 'contact', 'project', 'scope', 'number', 'status', 'tag', 'id', 'uuid', 'search'];
+        if (!in_array($type, $allowed, true)) {
+            throw new waException('Unknown task list hash.', 400);
+        }
+        $patterns = [
+            'assigned' => '[1-9][0-9]{0,9}',
+            'creator' => '[1-9][0-9]{0,9}',
+            'contact' => '[1-9][0-9]{0,9}',
+            'project' => '[1-9][0-9]{0,9}',
+            'scope' => '[0-9]{1,10}|null',
+            'number' => '[1-9][0-9]{0,9}\.[1-9][0-9]{0,9}',
+            'status' => '-?[0-9]{1,10}|done|inprogress',
+            'tag' => '[^/]+(?:/(?:any|all))?',
+            'id' => '[1-9][0-9]{0,9}(?:,[1-9][0-9]{0,9})*',
+            'uuid' => '[0-9a-fA-F-]{36}(?:,[0-9a-fA-F-]{36})*',
+            'search' => '.+',
+            'favorites' => 'unread|',
+        ];
+        if (!preg_match('~\A(?:' . ($patterns[$type] ?? '') . ')\z~s', $value)) {
+            throw new waException('Invalid task list hash value.', 400);
+        }
+        $filters = $input->string('filters', '', 4000);
+        $query = trim($input->string('q', '', 500));
+        $defaultOrder = 'priority';
+        if ($type === 'outbox') {
+            $defaultOrder = 'oldest';
+        } elseif ($type === 'status' && in_array($value, ['-1', 'done'], true)) {
+            $defaultOrder = 'newest';
+        }
+        $order = $input->string('order', $defaultOrder, 16);
+        if (!in_array($order, tasksCollection::ORDER_LIST, true)) {
+            throw new waException('Unknown order.', 400);
+        }
+
+        return (new tasksTaskconnectPluginSelection())->getApiTasks(
+            $hash,
+            $filters,
+            $query,
+            $order,
+            $input->integer('offset', 0, 0, 2147483647),
+            $input->integer('limit', 50, 1, 200),
+            $input->integer('since', 0, 0, 253402300799),
+            $restrictions
+        );
+    }
+
+    private function getPostData(): array
+    {
+        $type = strtolower(trim(explode(';', waRequest::server('CONTENT_TYPE', '', 'string'), 2)[0]));
+        if ($type === 'application/json') {
+            try {
+                $data = json_decode(file_get_contents('php://input'), false, 32, JSON_THROW_ON_ERROR);
+            } catch (JsonException $e) {
+                throw new waException('Invalid JSON body.', 400);
+            }
+            if (!$data instanceof stdClass) {
+                throw new waException('Expected a JSON object.', 400);
+            }
+            return (array) $data;
+        }
+        return waRequest::post();
+    }
+
+    private function export(string $method, array $restrictions): void
+    {
+        $params = $method === 'post' ? $this->getPostData() : waRequest::get();
+        $number = $params['number'] ?? null;
+        $batch = $method === 'post' ? ($params['numbers'] ?? null) : null;
+        if ($batch !== null && ($number !== null || !is_string($batch) || strlen($batch) > 5000)) {
+            throw new waException('Pass either number or a comma-separated numbers field.', 400);
+        }
+        $numbers = is_string($batch) ? array_values(array_unique(array_map('trim', explode(',', $batch)))) : [$number];
+        if (count($numbers) > 200) {
+            throw new waException('Request at most 200 task numbers at a time.', 400);
+        }
+
+        $byProject = [];
+        foreach ($numbers as $number) {
+            if (!is_string($number) || !preg_match('/\A([1-9][0-9]{0,9})\.([1-9][0-9]{0,9})\z/', $number, $parts)) {
+                throw new waException('Pass task numbers in project.task format, for example 58.123.', 400);
+            }
+            $byProject[$parts[1]][] = $parts[2];
+        }
+
+        $model = new tasksTaskModel();
+        $rights = new tasksRights();
+        $taskIds = [];
+        foreach ($byProject as $projectId => $projectNumbers) {
+            $tasks = $model->getByField(['project_id' => $projectId, 'number' => $projectNumbers], true);
+            $rights->extendTasksByRightsInfo($tasks, wa()->getUser()->getId());
+            foreach ($tasks as $task) {
+                if ($task['rights_info']['can_view'] && tasksTaskconnectPluginTokens::allows($task, $restrictions)) {
+                    $taskIds[$projectId . '.' . $task['number']] = (int) $task['id'];
+                }
+            }
+        }
+
+        $ids = [];
+        foreach ($numbers as $number) {
+            if (!isset($taskIds[$number])) {
+                throw new waException('At least one requested task was not found or is unavailable.', 404);
+            }
+            $ids[] = $taskIds[$number];
+        }
+
+        $single = count($ids) === 1;
+        $this->taskId = $single ? $ids[0] : null;
+        tasksTaskconnectPluginDownload::send(
+            $ids,
+            $single ? ['task_number' => $numbers[0]] : ['task_numbers' => $numbers],
+            $single ? 'task-' . $numbers[0] . '.zip' : 'tasks-export.zip'
+        );
+    }
+
+    private function authenticate(string $action): array
+    {
+        $header = waRequest::server('HTTP_AUTHORIZATION', '', 'string');
+        if (!$header && function_exists('getallheaders')) {
+            $headers = array_change_key_case(getallheaders() ?: [], CASE_LOWER);
+            $header = $headers['authorization'] ?? '';
+        }
+
+        $response = wa()->getResponse();
+        if (!preg_match('/\ABearer[ \t]+([^\s,]{1,255})\z/i', trim($header), $parts)) {
+            $response->addHeader('WWW-Authenticate', 'Bearer');
+            throw new waException('Authorization: Bearer token is required.', 401);
+        }
+
+        $legacy = strpos($parts[1], tasksTaskconnectPluginTokens::LEGACY_PREFIX) === 0;
+        $local = $legacy || strpos($parts[1], tasksTaskconnectPluginTokens::PREFIX) === 0;
+        $tokens = $local ? new tasksTaskconnectPluginTokens() : new waApiTokensModel();
+        $row = $local ? $tokens->findActive($parts[1]) : $tokens->getById($parts[1]);
+        if (!$row || (!$local && (!hash_equals($row['token'], $parts[1])
+            || (!empty($row['expires']) && strtotime($row['expires']) <= time())))) {
+            $response->addHeader('WWW-Authenticate', 'Bearer error="invalid_token"');
+            throw new waException('Invalid or expired access token.', 401);
+        }
+
+        $this->contactId = (int) $row['contact_id'];
+        $user = new waApiAuthUser($this->contactId);
+        if ((!$local && !in_array('tasks', explode(',', $row['scope']), true))
+            || $user->get('is_user') <= 0 || !$user->getRights('tasks', 'backend')) {
+            throw new waException('This token has no access to the Tasks app.', 403);
+        }
+        if (($legacy || !$local) && $action !== 'export') {
+            throw new waException('This credential is limited to ZIP export. Use a TaskConnect token.', 403);
+        }
+        if ($local && !$tokens->consume($row)) {
+            throw new waException('The token request limit has been reached.', 429);
+        }
+
+        wa()->setUser($user);
+        if (!$local) {
+            $tokens->updateLastUseDatetime($row);
+        }
+        return $row['restrictions'] ?? [];
+    }
+
+    private function audit(string $action, int $status): void
+    {
+        $event = [
+            'contact_id' => $this->contactId,
+            'action' => $action,
+            'status' => $status,
+            'task_id' => $this->taskId,
+        ];
+        waLog::log(json_encode($event), 'tasks/taskconnect-audit.log');
+    }
+}

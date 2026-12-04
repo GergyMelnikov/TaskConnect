@@ -1,0 +1,109 @@
+<h1>TaskConnect</h1>
+<div id="t-taskconnect-token-settings" data-tokens="{$tokens_json|escape}">
+    <p>Адрес API<br><code>{$endpoint|escape}</code></p>
+    <h2>Выпустить токен</h2>
+    <input type="hidden" name="taskconnect_token" value="{$token_csrf|escape}">
+    <p><label><input type="checkbox" name="permanent"> Без срока действия</label></p>
+    <p><label>Срок действия, минут <input type="number" name="minutes" min="1" max="525600" value="30" required></label></p>
+    <p><label>Лимит запросов <input type="number" name="request_limit" min="1" max="1000000" placeholder="Без лимита"></label></p>
+    <p class="hint">Пустое поле оставляет эту категорию без ограничений. Если заполнено несколько категорий, задача должна подходить под каждую из них.</p>
+    {foreach $token_options as $field => $options}
+        <p><label>{$token_labels[$field]|escape}<br>
+            <select name="{$field|escape}" multiple size="5">
+                {foreach $options as $id => $name}
+                    <option value="{$id|escape}">{$name|escape} ({$id|escape})</option>
+                {/foreach}
+            </select>
+        </label></p>
+    {/foreach}
+    <button type="button" class="button green js-token-issue">Выпустить токен</button>
+    <p class="js-token-status" role="status"></p>
+    <div class="js-token-result" hidden>
+        <label>Bearer-токен<br><input type="text" readonly autocomplete="off" size="72"></label>
+        <p class="hint">Скопируйте токен. Он показан один раз.</p>
+    </div>
+    <h2>Ваши токены</h2>
+    <ul class="js-token-list"></ul>
+</div>
+<script>
+    (function ($) {
+        var panel = $("#t-taskconnect-token-settings");
+        var button = panel.find(".js-token-issue");
+        var status = panel.find(".js-token-status");
+        var output = panel.find(".js-token-result");
+        var list = panel.find(".js-token-list");
+        var permanent = panel.find("[name=permanent]");
+        var minutes = panel.find("[name=minutes]")[0];
+        var limit = panel.find("[name=request_limit]")[0];
+
+        function formatDate(value) {
+            return new Date(value.replace(" ", "T") + "Z").toLocaleString();
+        }
+
+        function renderTokens(tokens) {
+            list.empty();
+            if (!tokens.length) {
+                $("<li>").text("Действующих токенов нет").appendTo(list);
+            }
+            $.each(tokens, function (_, token) {
+                var expiration = token.expires_at ? "до " + formatDate(token.expires_at) : "без срока";
+                var remaining = token.remaining_requests === null ? "без лимита" : "осталось запросов " + token.remaining_requests;
+                var row = $("<li>").text(token.token_hash.slice(0, 8) + " · " + formatDate(token.created_at) + " · " + expiration + " · " + remaining + " ");
+                $("<button>", { type: "button", "class": "js-token-revoke button small" })
+                    .text("Отозвать").data("hash", token.token_hash).appendTo(row);
+                row.appendTo(list);
+            });
+        }
+
+        function request(action, data, onSuccess) {
+            data.taskconnect_token = panel.find("[name=taskconnect_token]").val();
+            panel.find("button").prop("disabled", true);
+            status.text("");
+            $.post("?plugin=taskconnect&module=settings&action=" + action, data, function (response) {
+                if (response.status === "ok") {
+                    renderTokens(response.data.tokens);
+                    onSuccess(response.data);
+                } else {
+                    status.text((response.errors || []).join(" ") || "Не удалось выполнить запрос.");
+                }
+            }, "json").fail(function () {
+                status.text("Не удалось выполнить запрос. Обновите страницу настроек.");
+            }).always(function () {
+                panel.find("button").prop("disabled", false);
+            });
+        }
+
+        permanent.on("change", function () {
+            minutes.disabled = this.checked;
+        }).trigger("change");
+        renderTokens(panel.data("tokens"));
+
+        button.on("click", function () {
+            if (!minutes.reportValidity() || !limit.reportValidity()) {
+                return;
+            }
+            var data = {
+                minutes: minutes.value,
+                permanent: permanent.prop("checked") ? "1" : "0",
+                request_limit: limit.value
+            };
+            panel.find("select").each(function () {
+                data[this.name] = ($(this).val() || []).join(",");
+            });
+            output.prop("hidden", true).find("input").val("");
+            request("issue", data, function (result) {
+                output.prop("hidden", false).find("input").val(result.token).trigger("select");
+                status.text(result.expires_at
+                    ? "Токен действует до " + new Date(result.expires_at).toLocaleString()
+                    : "Выпущен токен без срока действия.");
+            });
+        });
+
+        list.on("click", ".js-token-revoke", function () {
+            request("revoke", { token_hash: $(this).data("hash") }, function () {
+                output.prop("hidden", true).find("input").val("");
+                status.text("Токен отозван.");
+            });
+        });
+    })(jQuery);
+</script>
