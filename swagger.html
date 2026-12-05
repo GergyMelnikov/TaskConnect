@@ -14,8 +14,9 @@
             integrity="sha384-wmyclcVGX/WhUkdkATwhaK1X1JtiNrr2EoYJ+diV3vj4v6OC5yCeSu+yW13SYJep"
             crossorigin="anonymous"></script>
     <script>
+        const spec = /* taskconnect-spec */ null;
         SwaggerUIBundle({
-            url: new URL("openapi.json", window.location.href).href,
+            ...(spec ? { spec } : { url: new URL("openapi.json", window.location.href).href }),
             dom_id: "#swagger-ui",
             validatorUrl: null,
             persistAuthorization: false

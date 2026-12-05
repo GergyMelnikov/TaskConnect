@@ -6,7 +6,6 @@ class tasksTaskconnectPluginTaskconnectapiIndexController extends waController
     {
         $this->getResponse()->addHeader('Cache-Control', 'private, no-store');
         $operation = waRequest::param('operation', '', waRequest::TYPE_STRING);
-        $root = dirname(__DIR__, 2);
 
         try {
             if ($operation === 'swagger.html' || $operation === 'openapi.json') {
@@ -14,14 +13,9 @@ class tasksTaskconnectPluginTaskconnectapiIndexController extends waController
                     $this->getResponse()->addHeader('Allow', 'GET');
                     throw new waException('Method not allowed.', 405);
                 }
-                $content = file_get_contents($root . '/' . $operation);
-                $type = 'text/html';
-                if ($operation === 'openapi.json') {
-                    $spec = json_decode($content, true, 512, JSON_THROW_ON_ERROR);
-                    $spec['servers'][0]['url'] = tasksTaskconnectPluginApi::endpoint();
-                    $content = json_encode($spec, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-                    $type = 'application/json';
-                }
+                $isSpec = $operation === 'openapi.json';
+                $content = $isSpec ? tasksTaskconnectPluginDocumentation::openApi() : tasksTaskconnectPluginDocumentation::swagger();
+                $type = $isSpec ? 'application/json' : 'text/html';
                 $this->getResponse()->addHeader('Content-Type', $type . '; charset=utf-8')->sendHeaders();
                 echo $content;
                 return;

@@ -1,6 +1,14 @@
 <h1>TaskConnect</h1>
 <div id="t-taskconnect-token-settings" data-tokens="{$tokens_json|escape}">
     <p>Адрес API<br><code>{$endpoint|escape}</code><br><a href="{$endpoint|escape}/swagger.html">Swagger UI</a></p>
+    <details>
+        <summary class="button">Скачать описание</summary>
+        <ul>
+            <li><a href="?plugin=taskconnect&amp;module=settings&amp;action=documentation&amp;format=openapi">OpenAPI (JSON)</a></li>
+            <li><a href="?plugin=taskconnect&amp;module=settings&amp;action=documentation&amp;format=yaml">OpenAPI (YAML)</a></li>
+            <li><a href="?plugin=taskconnect&amp;module=settings&amp;action=documentation&amp;format=swagger">Swagger UI (HTML)</a></li>
+        </ul>
+    </details>
     <h2>Выпустить токен</h2>
     <input type="hidden" name="taskconnect_token" value="{$token_csrf|escape}">
     <p><label><input type="checkbox" name="permanent"> Без срока действия</label></p>
