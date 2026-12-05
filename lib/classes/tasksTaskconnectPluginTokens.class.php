@@ -6,7 +6,6 @@ class tasksTaskconnectPluginTokens extends waModel
     protected $id = 'token_hash';
 
     public const PREFIX = 'watc_';
-    public const LEGACY_PREFIX = 'wafe_';
     public const MAX_MINUTES = 525600;
     public const MAX_REQUESTS = 1000000;
     public const FILTERS = [
@@ -14,8 +13,17 @@ class tasksTaskconnectPluginTokens extends waModel
         'milestone_id' => 'Скоупы',
         'assigned_contact_id' => 'Ответственные',
     ];
+    public const PERMISSIONS = [
+        'read' => 'Чтение задач, комментариев и вложений',
+        'create' => 'Создание задач',
+        'comment' => 'Добавление комментариев',
+        'edit_comment' => 'Редактирование своих комментариев',
+        'upload' => 'Загрузка файлов',
+        'forward' => 'Назначение и пересылка задач',
+        'export' => 'Экспорт в ZIP',
+    ];
 
-    public function issue(int $contactId, ?int $minutes, ?int $requestLimit, array $restrictions): array
+    public function issue(int $contactId, ?int $minutes, ?int $requestLimit, array $restrictions, array $permissions = ['read']): array
     {
         $now = time();
         $expires = $minutes === null ? null : $now + 60 * $minutes;
@@ -27,7 +35,7 @@ class tasksTaskconnectPluginTokens extends waModel
             'created_at' => gmdate('Y-m-d H:i:s', $now),
             'expires_at' => $expires === null ? null : gmdate('Y-m-d H:i:s', $expires),
             'remaining_requests' => $requestLimit,
-            'restrictions' => json_encode($restrictions, JSON_THROW_ON_ERROR),
+            'restrictions' => json_encode($restrictions + ['permissions' => $permissions], JSON_THROW_ON_ERROR),
         ]);
 
         return [
@@ -43,6 +51,8 @@ class tasksTaskconnectPluginTokens extends waModel
             return null;
         }
         $row['restrictions'] = json_decode($row['restrictions'], true, 512, JSON_THROW_ON_ERROR);
+        $row['permissions'] = $row['restrictions']['permissions'] ?? ['read'];
+        unset($row['restrictions']['permissions']);
         return $row;
     }
 
@@ -63,11 +73,56 @@ class tasksTaskconnectPluginTokens extends waModel
 
     public function getActiveForContact(int $contactId): array
     {
-        return $this->select('token_hash, created_at, expires_at, remaining_requests')
+        $rows = $this->select('token_hash, created_at, expires_at, remaining_requests, restrictions')
             ->where('contact_id = i:id AND (expires_at IS NULL OR expires_at > s:now)', [
                 'id' => $contactId,
                 'now' => gmdate('Y-m-d H:i:s'),
             ])->order('created_at DESC')->fetchAll();
+        return $this->withPermissionLabels($rows);
+    }
+
+    public function getEmployeeTokens(int $viewerId): array
+    {
+        $rows = $this->select('contact_id, token_hash, created_at, expires_at, remaining_requests, restrictions')
+            ->where('contact_id != i:id', ['id' => $viewerId])
+            ->order('created_at DESC')->fetchAll();
+        $byContact = [];
+        foreach ($this->withPermissionLabels($rows) as $row) {
+            $byContact[$row['contact_id']][] = $row;
+        }
+
+        $names = [];
+        foreach ((new tasksRights())->getUsers('tasks') as $id => $contact) {
+            if ($id != $viewerId && $contact['is_user'] > 0) {
+                $names[$id] = waContactNameField::formatName($contact);
+            }
+        }
+        $extraIds = array_diff(array_keys($byContact), array_keys($names));
+        if ($extraIds) {
+            $names += (new waContactModel())->getName($extraIds);
+            foreach ($extraIds as $id) {
+                $names[$id] = $names[$id] ?? 'Пользователь #' . $id;
+            }
+        }
+        asort($names, SORT_NATURAL | SORT_FLAG_CASE);
+
+        $employees = [];
+        foreach ($names as $id => $name) {
+            $employees[] = ['id' => $id, 'name' => $name, 'tokens' => $byContact[$id] ?? []];
+        }
+        return $employees;
+    }
+
+    private function withPermissionLabels(array $rows): array
+    {
+        foreach ($rows as &$row) {
+            $settings = json_decode($row['restrictions'], true, 512, JSON_THROW_ON_ERROR);
+            $row['permissions'] = $settings['permissions'] ?? ['read'];
+            $row['permission_labels'] = array_values(array_intersect_key(self::PERMISSIONS, array_flip($row['permissions'])));
+            unset($row['restrictions']);
+        }
+        unset($row);
+        return $rows;
     }
 
     public function revoke(int $contactId, string $hash): void

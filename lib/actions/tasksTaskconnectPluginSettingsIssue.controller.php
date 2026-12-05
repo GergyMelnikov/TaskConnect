@@ -30,13 +30,26 @@ class tasksTaskconnectPluginSettingsIssueController extends waJsonController
             }
         }
 
+        $permissions = waRequest::post('permissions', ['read']);
+        if (!is_array($permissions) || !$permissions) {
+            $this->errors[] = 'Выберите хотя бы одно разрешение.';
+            return;
+        }
+        foreach ($permissions as $permission) {
+            if (!is_string($permission) || !isset(tasksTaskconnectPluginTokens::PERMISSIONS[$permission])) {
+                $this->errors[] = 'Некорректное разрешение токена.';
+                return;
+            }
+        }
+
         $tokens = new tasksTaskconnectPluginTokens();
         $contactId = wa()->getUser()->getId();
         $this->response = $tokens->issue(
             $contactId,
             $permanent ? null : (int) $minutes,
             $limit === '' ? null : (int) $limit,
-            $restrictions
+            $restrictions,
+            array_values(array_unique($permissions))
         );
         $this->response['tokens'] = $tokens->getActiveForContact($contactId);
     }

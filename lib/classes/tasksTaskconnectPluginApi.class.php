@@ -3,43 +3,49 @@
 class tasksTaskconnectPluginApi
 {
     private const METHODS = [
-        'methods' => ['get'],
-        'export' => ['get', 'post'],
-        'me' => ['get'],
-        'tasks.mine' => ['get'],
-        'tasks.list' => ['get'],
-        'tasks.get' => ['get'],
-        'attachments.upload' => ['post'],
-        'attachments.download' => ['get'],
-        'tasks.create' => ['post'],
-        'comments.create' => ['post'],
-        'comments.update' => ['post'],
-        'tasks.assign' => ['post'],
-        'tasks.forward' => ['post'],
+        'methods' => [null, ['get']],
+        'export' => ['export', ['get', 'post']],
+        'me' => [null, ['get']],
+        'tasks.mine' => ['read', ['get']],
+        'tasks.list' => ['read', ['get']],
+        'tasks.get' => ['read', ['get']],
+        'attachments.upload' => ['upload', ['post']],
+        'attachments.download' => ['read', ['get']],
+        'tasks.create' => ['create', ['post']],
+        'comments.create' => ['comment', ['post']],
+        'comments.update' => ['edit_comment', ['post']],
+        'tasks.assign' => ['forward', ['post']],
+        'tasks.forward' => ['forward', ['post']],
     ];
 
     private $contactId;
     private $taskId;
 
-    public function execute(): void
+    public static function endpoint(): string
     {
-        $path = trim(waRequest::server('PATH_INFO', '', 'string'), '/');
-        $action = waRequest::get('action', $path === '' ? 'export' : $path);
+        return wa()->getRootUrl(true, true) . tasksTaskconnectPluginRouting::PATH;
+    }
+
+    public function execute(string $operation = ''): void
+    {
+        $action = $operation !== '' ? $operation : waRequest::get('action', 'methods');
         if (!is_string($action) || !isset(self::METHODS[$action])) {
             throw new waException('Unknown TaskConnect action.', 404);
         }
+        [$permission, $verbs] = self::METHODS[$action];
         $method = waRequest::method();
-        if (!in_array($method, self::METHODS[$action], true)) {
-            wa()->getResponse()->addHeader('Allow', strtoupper(implode(', ', self::METHODS[$action])));
+        if (!in_array($method, $verbs, true)) {
+            wa()->getResponse()->addHeader('Allow', strtoupper(implode(', ', $verbs)));
             throw new waException('Method not allowed for this action.', 405);
         }
         if ($action === 'methods') {
             $methods = [];
-            foreach (self::METHODS as $name => $verbs) {
+            foreach (self::METHODS as $name => [$requiredPermission, $verbs]) {
                 $methods[] = [
                     'action' => $name,
                     'methods' => array_map('strtoupper', $verbs),
                     'authorization_required' => $name !== 'methods',
+                    'permission' => $requiredPermission,
                 ];
             }
             $this->sendJson(['methods' => $methods], 200);
@@ -47,7 +53,7 @@ class tasksTaskconnectPluginApi
         }
         $status = 200;
         try {
-            $restrictions = $this->authenticate($action);
+            $restrictions = $this->authenticate($permission);
             if ($action === 'export') {
                 $this->export($method, $restrictions);
                 $status = wa()->getResponse()->getStatus();
@@ -101,7 +107,7 @@ class tasksTaskconnectPluginApi
     {
         if ($value instanceof tasksApiAttachmentDto) {
             $data = $value->jsonSerialize();
-            $url = wa()->getRootUrl(true) . 'wa-apps/tasks/plugins/taskconnect/api.php?action=attachments.download&id=' . $data['id'];
+            $url = self::endpoint() . '?action=attachments.download&id=' . $data['id'];
             $data['download_url'] = $url;
             $data['preview_url'] = $data['is_image'] ? $url : null;
             return $data;
@@ -265,7 +271,7 @@ class tasksTaskconnectPluginApi
         );
     }
 
-    private function authenticate(string $action): array
+    private function authenticate(?string $permission): array
     {
         $header = waRequest::server('HTTP_AUTHORIZATION', '', 'string');
         if (!$header && function_exists('getallheaders')) {
@@ -279,34 +285,28 @@ class tasksTaskconnectPluginApi
             throw new waException('Authorization: Bearer token is required.', 401);
         }
 
-        $legacy = strpos($parts[1], tasksTaskconnectPluginTokens::LEGACY_PREFIX) === 0;
-        $local = $legacy || strpos($parts[1], tasksTaskconnectPluginTokens::PREFIX) === 0;
-        $tokens = $local ? new tasksTaskconnectPluginTokens() : new waApiTokensModel();
-        $row = $local ? $tokens->findActive($parts[1]) : $tokens->getById($parts[1]);
-        if (!$row || (!$local && (!hash_equals($row['token'], $parts[1])
-            || (!empty($row['expires']) && strtotime($row['expires']) <= time())))) {
+        $tokens = new tasksTaskconnectPluginTokens();
+        $row = $tokens->findActive($parts[1]);
+        if (!$row) {
             $response->addHeader('WWW-Authenticate', 'Bearer error="invalid_token"');
             throw new waException('Invalid or expired access token.', 401);
         }
 
         $this->contactId = (int) $row['contact_id'];
-        $user = new waApiAuthUser($this->contactId);
-        if ((!$local && !in_array('tasks', explode(',', $row['scope']), true))
-            || $user->get('is_user') <= 0 || !$user->getRights('tasks', 'backend')) {
+        $user = new tasksTaskconnectPluginAuthUser($this->contactId);
+        if ($user->get('is_user') <= 0 || !$user->getRights('tasks', 'backend')) {
             throw new waException('This token has no access to the Tasks app.', 403);
         }
-        if (($legacy || !$local) && $action !== 'export') {
-            throw new waException('This credential is limited to ZIP export. Use a TaskConnect token.', 403);
+        if ($permission !== null && !in_array($permission, $row['permissions'], true)) {
+            throw new waException('This operation is not allowed by the token.', 403);
         }
-        if ($local && !$tokens->consume($row)) {
+        if (!$tokens->consume($row)) {
             throw new waException('The token request limit has been reached.', 429);
         }
 
         wa()->setUser($user);
-        if (!$local) {
-            $tokens->updateLastUseDatetime($row);
-        }
-        return $row['restrictions'] ?? [];
+        wa()->setLocale($user->getLocale());
+        return $row['restrictions'];
     }
 
     private function audit(string $action, int $status): void

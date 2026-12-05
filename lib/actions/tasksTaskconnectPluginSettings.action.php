@@ -20,11 +20,16 @@ class tasksTaskconnectPluginSettingsAction extends waViewAction
         $contacts = (new waContactModel())->getName(array_column($contactIds, 'assigned_contact_id'));
         asort($contacts);
 
+        $tokens = new tasksTaskconnectPluginTokens();
+        $contactId = wa()->getUser()->getId();
+        wa()->getResponse()->addHeader('Cache-Control', 'private, no-store');
         $this->view->assign([
             'token_csrf' => tasksTaskconnectPlugin::getFormToken(),
-            'tokens_json' => json_encode((new tasksTaskconnectPluginTokens())->getActiveForContact(wa()->getUser()->getId())),
-            'endpoint' => wa()->getRootUrl(true) . 'wa-apps/tasks/plugins/taskconnect/api.php',
+            'tokens_json' => json_encode($tokens->getActiveForContact($contactId), JSON_INVALID_UTF8_SUBSTITUTE),
+            'employee_tokens_json' => json_encode($tokens->getEmployeeTokens($contactId), JSON_INVALID_UTF8_SUBSTITUTE),
+            'endpoint' => tasksTaskconnectPluginApi::endpoint(),
             'token_labels' => tasksTaskconnectPluginTokens::FILTERS,
+            'permission_labels' => tasksTaskconnectPluginTokens::PERMISSIONS,
             'token_options' => [
                 'project_id' => $projects,
                 'milestone_id' => $scopeNames,

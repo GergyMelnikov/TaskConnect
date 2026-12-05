@@ -1,11 +1,17 @@
 <h1>TaskConnect</h1>
 <div id="t-taskconnect-token-settings" data-tokens="{$tokens_json|escape}">
-    <p>Адрес API<br><code>{$endpoint|escape}</code></p>
+    <p>Адрес API<br><code>{$endpoint|escape}</code><br><a href="{$endpoint|escape}/swagger.html">Swagger UI</a></p>
     <h2>Выпустить токен</h2>
     <input type="hidden" name="taskconnect_token" value="{$token_csrf|escape}">
     <p><label><input type="checkbox" name="permanent"> Без срока действия</label></p>
     <p><label>Срок действия, минут <input type="number" name="minutes" min="1" max="525600" value="30" required></label></p>
     <p><label>Лимит запросов <input type="number" name="request_limit" min="1" max="1000000" placeholder="Без лимита"></label></p>
+    <fieldset>
+        <legend>Разрешённые операции</legend>
+        {foreach $permission_labels as $permission => $label}
+            <label><input type="checkbox" name="permission" value="{$permission|escape}"{if $permission === 'read'} checked{/if}> {$label|escape}</label><br>
+        {/foreach}
+    </fieldset>
     <p class="hint">Пустое поле оставляет эту категорию без ограничений. Если заполнено несколько категорий, задача должна подходить под каждую из них.</p>
     {foreach $token_options as $field => $options}
         <p><label>{$token_labels[$field]|escape}<br>
@@ -24,6 +30,9 @@
     </div>
     <h2>Ваши токены</h2>
     <ul class="js-token-list"></ul>
+    <h2>Токены сотрудников</h2>
+    <div class="js-employee-tokens" data-employees="{$employee_tokens_json|escape}"></div>
+    <p class="js-employee-token-status" role="status"></p>
 </div>
 <script>
     (function ($) {
@@ -32,6 +41,8 @@
         var status = panel.find(".js-token-status");
         var output = panel.find(".js-token-result");
         var list = panel.find(".js-token-list");
+        var employees = panel.find(".js-employee-tokens");
+        var employeeStatus = panel.find(".js-employee-token-status");
         var permanent = panel.find("[name=permanent]");
         var minutes = panel.find("[name=minutes]")[0];
         var limit = panel.find("[name=request_limit]")[0];
@@ -40,34 +51,47 @@
             return new Date(value.replace(" ", "T") + "Z").toLocaleString();
         }
 
-        function renderTokens(tokens) {
-            list.empty();
+        function renderTokens(tokens, target, contactId) {
+            target.empty();
             if (!tokens.length) {
-                $("<li>").text("Действующих токенов нет").appendTo(list);
+                $("<li>").text(contactId ? "Токенов нет" : "Действующих токенов нет").appendTo(target);
             }
             $.each(tokens, function (_, token) {
                 var expiration = token.expires_at ? "до " + formatDate(token.expires_at) : "без срока";
                 var remaining = token.remaining_requests === null ? "без лимита" : "осталось запросов " + token.remaining_requests;
                 var row = $("<li>").text(token.token_hash.slice(0, 8) + " · " + formatDate(token.created_at) + " · " + expiration + " · " + remaining + " ");
+                $("<span>").text(token.permission_labels.join(", ") + " ").appendTo(row);
                 $("<button>", { type: "button", "class": "js-token-revoke button small" })
-                    .text("Отозвать").data("hash", token.token_hash).appendTo(row);
-                row.appendTo(list);
+                    .text("Отозвать").data({ hash: token.token_hash, contactId: contactId }).appendTo(row);
+                row.appendTo(target);
             });
         }
 
-        function request(action, data, onSuccess) {
+        function renderEmployees(data) {
+            employees.empty();
+            if (!data.length) {
+                employees.text("Сотрудников нет");
+            }
+            $.each(data, function (_, employee) {
+                var section = $("<details>").appendTo(employees);
+                $("<summary>").text(employee.name + " (" + employee.tokens.length + ")").appendTo(section);
+                renderTokens(employee.tokens, $("<ul>").appendTo(section), employee.id);
+            });
+        }
+
+        function request(action, data, onSuccess, message) {
             data.taskconnect_token = panel.find("[name=taskconnect_token]").val();
             panel.find("button").prop("disabled", true);
-            status.text("");
+            message.text("");
             $.post("?plugin=taskconnect&module=settings&action=" + action, data, function (response) {
                 if (response.status === "ok") {
-                    renderTokens(response.data.tokens);
+                    renderTokens(response.data.tokens, list);
                     onSuccess(response.data);
                 } else {
-                    status.text((response.errors || []).join(" ") || "Не удалось выполнить запрос.");
+                    message.text((response.errors || []).join(" ") || "Не удалось выполнить запрос.");
                 }
             }, "json").fail(function () {
-                status.text("Не удалось выполнить запрос. Обновите страницу настроек.");
+                message.text("Не удалось выполнить запрос. Обновите страницу настроек.");
             }).always(function () {
                 panel.find("button").prop("disabled", false);
             });
@@ -76,7 +100,8 @@
         permanent.on("change", function () {
             minutes.disabled = this.checked;
         }).trigger("change");
-        renderTokens(panel.data("tokens"));
+        renderTokens(panel.data("tokens"), list);
+        renderEmployees(employees.data("employees"));
 
         button.on("click", function () {
             if (!minutes.reportValidity() || !limit.reportValidity()) {
@@ -90,20 +115,34 @@
             panel.find("select").each(function () {
                 data[this.name] = ($(this).val() || []).join(",");
             });
+            data.permissions = panel.find("[name=permission]:checked").map(function () { return this.value; }).get();
+            if (!data.permissions.length) {
+                status.text("Выберите хотя бы одно разрешение.");
+                return;
+            }
             output.prop("hidden", true).find("input").val("");
             request("issue", data, function (result) {
                 output.prop("hidden", false).find("input").val(result.token).trigger("select");
                 status.text(result.expires_at
                     ? "Токен действует до " + new Date(result.expires_at).toLocaleString()
                     : "Выпущен токен без срока действия.");
-            });
+            }, status);
         });
 
-        list.on("click", ".js-token-revoke", function () {
-            request("revoke", { token_hash: $(this).data("hash") }, function () {
-                output.prop("hidden", true).find("input").val("");
-                status.text("Токен отозван.");
-            });
+        panel.on("click", ".js-token-revoke", function () {
+            var token = $(this).data();
+            var message = token.contactId ? employeeStatus : status;
+            request(token.contactId ? "revokeEmployee" : "revoke", {
+                token_hash: token.hash,
+                contact_id: token.contactId
+            }, function (result) {
+                if (token.contactId) {
+                    renderEmployees(result.employees);
+                } else {
+                    output.prop("hidden", true).find("input").val("");
+                }
+                message.text("Токен отозван.");
+            }, message);
         });
     })(jQuery);
 </script>
