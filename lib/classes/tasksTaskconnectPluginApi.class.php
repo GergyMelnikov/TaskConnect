@@ -13,8 +13,10 @@ class tasksTaskconnectPluginApi
         'attachments.upload' => ['upload', ['post']],
         'attachments.download' => ['read', ['get']],
         'tasks.create' => ['create', ['post']],
+        'tasks.update' => [['edit_task', 'edit_other_task'], ['post']],
         'comments.create' => ['comment', ['post']],
         'comments.update' => ['edit_comment', ['post']],
+        'comments.delete' => ['delete_comment', ['post']],
         'tasks.assign' => ['forward', ['post']],
         'tasks.forward' => ['forward', ['post']],
     ];
@@ -47,15 +49,15 @@ class tasksTaskconnectPluginApi
                     'action' => $name,
                     'methods' => array_map('strtoupper', $verbs),
                     'authorization_required' => $name !== 'methods',
-                    'permission' => $requiredPermission,
-                ];
+                    'permission' => is_array($requiredPermission) ? null : $requiredPermission,
+                ] + (is_array($requiredPermission) ? ['permissions_any' => $requiredPermission] : []);
             }
             $this->sendJson(['methods' => $methods], 200);
             return;
         }
         $status = 200;
         try {
-            $restrictions = $this->authenticate($permission);
+            [$restrictions, $permissions] = $this->authenticate($permission);
             $this->metadata = new tasksTaskconnectPluginMetadata($restrictions);
             if ($action === 'export') {
                 $this->export($method, $restrictions);
@@ -83,7 +85,8 @@ class tasksTaskconnectPluginApi
                     $action,
                     $this->getPostData(),
                     $restrictions,
-                    $this->taskId
+                    $this->taskId,
+                    $permissions
                 );
                 $status = in_array($action, ['tasks.create', 'comments.create'], true) ? 201 : 200;
             }
@@ -148,7 +151,10 @@ class tasksTaskconnectPluginApi
             ] + $this->metadata->project($project);
             $scopes += $milestoneModel->getMilestonesByProjectId($id);
             $users += $team->getTeam(new taskTeamGetterParamsDto($id, false));
-            $statuses += tasksHelper::getStatuses($id);
+            foreach (tasksHelper::getStatuses($id) as $statusId => $status) {
+                $statuses[$statusId] ??= ['id' => (int) $statusId, 'name' => $status['name'], 'project_ids' => []];
+                $statuses[$statusId]['project_ids'][] = $id;
+            }
         }
 
         foreach ($scopes as $id => $scope) {
@@ -163,13 +169,12 @@ class tasksTaskconnectPluginApi
                 $catalog['users'][] = $this->metadata->person(['id' => (int) $id, 'name' => $user['name']], $user);
             }
         }
-        foreach ($statuses as $id => $status) {
-            $catalog['statuses'][] = ['id' => (int) $id, 'name' => $status['name']];
-        }
+        $catalog['statuses'] = array_values($statuses);
+        $catalog['task_types'] = $catalog['projects'] ? array_values(tasksTaskconnectPluginFields::types()) : [];
         return $catalog;
     }
 
-    private function getTask(array $restrictions): tasksApiTaskDto
+    private function getTask(array $restrictions): array
     {
         $this->taskId = (new tasksTaskconnectPluginInput(waRequest::get()))->id('task_id');
         $collection = new tasksCollection([$this->taskId], ['check_rights' => true]);
@@ -179,7 +184,8 @@ class tasksTaskconnectPluginApi
             throw new waException('Task not found or unavailable.', 404);
         }
         tasksHelper::workupTasksForView($tasks);
-        return tasksApiTaskDtoFactory::create(new tasksTask(reset($tasks)));
+        return tasksApiTaskDtoFactory::create(new tasksTask(reset($tasks)))->jsonSerialize()
+            + tasksTaskconnectPluginFields::read($this->taskId);
     }
 
     private function downloadAttachment(array $restrictions): void
@@ -322,7 +328,7 @@ class tasksTaskconnectPluginApi
         );
     }
 
-    private function authenticate(?string $permission): array
+    private function authenticate(string|array|null $permission): array
     {
         $header = waRequest::server('HTTP_AUTHORIZATION', '', 'string');
         if (!$header && function_exists('getallheaders')) {
@@ -348,7 +354,7 @@ class tasksTaskconnectPluginApi
         if ($user->get('is_user') <= 0 || !$user->getRights('tasks', 'backend')) {
             throw new waException('This token has no access to the Tasks app.', 403);
         }
-        if ($permission !== null && !in_array($permission, $row['permissions'], true)) {
+        if ($permission !== null && !array_intersect((array) $permission, $row['permissions'])) {
             throw new waException('This operation is not allowed by the token.', 403);
         }
         if (!$tokens->consume($row)) {
@@ -357,7 +363,7 @@ class tasksTaskconnectPluginApi
 
         wa()->setUser($user);
         wa()->setLocale($user->getLocale());
-        return $row['restrictions'];
+        return [$row['restrictions'], $row['permissions']];
     }
 
     private function audit(string $action, int $status): void

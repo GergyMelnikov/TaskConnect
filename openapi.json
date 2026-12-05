@@ -50,8 +50,9 @@
                           "permission": {
                             "type": "string",
                             "nullable": true,
-                            "description": "Разрешение токена для вызова операции. Null означает, что отдельного разрешения не требуется."
-                          }
+                            "description": "Разрешение токена для вызова операции. Если permission равно null, проверьте permissions_any."
+                          },
+                          "permissions_any": {"type": "array", "items": {"type": "string"}, "description": "Для вызова требуется одно из указанных разрешений. Для tasks.update выбор зависит от текущего ответственного."}
                         },
                         "required": [
                           "action",
@@ -158,12 +159,13 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "required": ["projects", "scopes", "users", "statuses"],
+                  "required": ["projects", "scopes", "users", "statuses", "task_types"],
                   "properties": {
                     "projects": {"type": "array", "items": {"$ref": "#/components/schemas/Project"}},
                     "scopes": {"type": "array", "items": {"$ref": "#/components/schemas/Scope"}},
                     "users": {"type": "array", "items": {"$ref": "#/components/schemas/Contact"}},
-                    "statuses": {"type": "array", "items": {"$ref": "#/components/schemas/CatalogItem"}}
+                    "statuses": {"type": "array", "items": {"$ref": "#/components/schemas/CatalogItem"}},
+                    "task_types": {"type": "array", "items": {"$ref": "#/components/schemas/TaskType"}}
                   }
                 }
               }
@@ -887,11 +889,163 @@
         "description": "Разрешение токена: read."
       }
     },
+    "/tasks.update": {
+      "post": {
+        "operationId": "tasks.update",
+        "summary": "Редактировать задачу",
+        "description": "Частичное обновление. Требуется edit_task для задач, назначенных на владельца токена, либо edit_other_task для остальных, включая задачи без ответственного. Ответственного меняет tasks.assign. При смене проекта статус, скоуп и ответственный должны быть допустимы в новом проекте.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskUpdateRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskUpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Задача обновлена",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "number": {
+                      "type": "string",
+                      "pattern": "^[1-9][0-9]{0,9}\\.[1-9][0-9]{0,9}$",
+                      "example": "58.123"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "number"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          }
+        },
+        "x-taskconnect-permissions-any": [
+          "edit_task",
+          "edit_other_task"
+        ]
+      }
+    },
+    "/comments.delete": {
+      "post": {
+        "operationId": "comments.delete",
+        "summary": "Удалить свой комментарий",
+        "description": "Только автор комментария с разрешением delete_comment может удалить комментарий и его вложения.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CommentDeleteRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/CommentDeleteRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Комментарий удалён",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "deleted"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "deleted": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          }
+        },
+        "x-taskconnect-permission": "delete_comment"
+      }
+    },
     "/comments.update": {
       "post": {
         "operationId": "comments.update",
         "summary": "Изменить свой комментарий",
-        "description": "Доступно только автору комментария. Вложения сохраняются. Разрешение токена: edit_comment.",
+        "description": "Доступно только автору комментария. Можно изменить текст, добавить вложения через files_hash и удалить свои вложения через remove_attachment_ids. Разрешение токена: edit_comment.",
         "requestBody": {
           "required": true,
           "content": {
@@ -955,12 +1109,191 @@
       }
     },
     "schemas": {
+      "TaskUpdateRequest": {
+        "type": "object",
+        "properties": {
+          "task_id": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "project_id": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 248
+          },
+          "text": {
+            "type": "string"
+          },
+          "milestone_id": {
+            "type": "integer",
+            "minimum": 1,
+            "nullable": true
+          },
+          "priority": {
+            "type": "integer",
+            "minimum": -128,
+            "maximum": 127
+          },
+          "status_id": {
+            "type": "integer",
+            "minimum": -1
+          },
+          "due_date": {
+            "type": "string",
+            "format": "date",
+            "nullable": true
+          },
+          "files_hash": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{48}$",
+            "description": "Одноразовый идентификатор партии из attachments.upload. Действует для пользователя, который загрузил файлы."
+          },
+          "type_id": {
+            "type": "string",
+            "maxLength": 32,
+            "nullable": true,
+            "description": "ID типа из catalog.task_types. Null снимает тип и очищает его поля."
+          },
+          "fields": {
+            "type": "object",
+            "description": "Значения по ID полей выбранного типа. Текстовые поля и варианты выбора принимают строки, флажки принимают boolean. В запросе null очищает необязательное поле.",
+            "additionalProperties": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "nullable": true
+                },
+                {
+                  "type": "boolean"
+                }
+              ]
+            }
+          },
+          "remove_attachment_ids": {
+            "type": "array",
+            "maxItems": 100,
+            "uniqueItems": true,
+            "items": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "ID вложений, принадлежащих редактируемому объекту."
+          }
+        },
+        "required": [
+          "task_id"
+        ]
+      },
+      "CommentDeleteRequest": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      },
+      "TaskType": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "fields"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "color": {
+            "type": "string"
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TaskField"
+            }
+          }
+        }
+      },
+      "TaskField": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "control",
+          "value_type",
+          "required",
+          "options"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "name": {
+            "type": "string"
+          },
+          "control": {
+            "type": "string",
+            "enum": [
+              "text",
+              "textarea",
+              "radio",
+              "select",
+              "checkbox",
+              "color",
+              "date",
+              "time"
+            ]
+          },
+          "value_type": {
+            "type": "string",
+            "enum": [
+              "string",
+              "boolean"
+            ]
+          },
+          "required": {
+            "type": "boolean"
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
       "CatalogItem": {
         "type": "object",
-        "required": ["id", "name"],
+        "required": [
+          "id",
+          "name",
+          "project_ids"
+        ],
         "properties": {
-          "id": {"type": "integer"},
-          "name": {"type": "string"}
+          "id": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "project_ids": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
         }
       },
       "Project": {
@@ -1023,6 +1356,8 @@
       "Task": {
         "type": "object",
         "properties": {
+          "type_id": {"type": "string", "nullable": true, "description": "Тип задачи из ответа tasks.get."},
+          "fields": {"type": "object", "description": "Значения по ID полей из ответа tasks.get.", "additionalProperties": {"oneOf": [{"type": "string"}, {"type": "boolean"}]}},
           "id": {
             "type": "integer",
             "minimum": 1
@@ -1176,7 +1511,7 @@
           },
           "status_id": {
             "type": "integer",
-            "minimum": 0,
+            "minimum": -1,
             "default": 0
           },
           "due_date": {
@@ -1187,6 +1522,27 @@
             "type": "string",
             "pattern": "^[0-9a-f]{48}$",
             "description": "Одноразовый идентификатор партии из attachments.upload. Действует для пользователя, который загрузил файлы."
+          },
+          "type_id": {
+            "type": "string",
+            "maxLength": 32,
+            "nullable": true,
+            "description": "ID типа из catalog.task_types."
+          },
+          "fields": {
+            "type": "object",
+            "description": "Значения по ID полей выбранного типа. Текстовые поля и варианты выбора принимают строки, флажки принимают boolean. В запросе null очищает необязательное поле.",
+            "additionalProperties": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "nullable": true
+                },
+                {
+                  "type": "boolean"
+                }
+              ]
+            }
           }
         },
         "required": [
@@ -1202,7 +1558,8 @@
             "minimum": 1
           },
           "text": {
-            "type": "string"
+            "type": "string",
+            "description": "Текст комментария. Пустая строка или отсутствие текста допустимы только с действительным files_hash."
           },
           "files_hash": {
             "type": "string",
@@ -1211,8 +1568,25 @@
           }
         },
         "required": [
-          "task_id",
-          "text"
+          "task_id"
+        ],
+        "anyOf": [
+          {
+            "required": [
+              "text"
+            ],
+            "properties": {
+              "text": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
+          {
+            "required": [
+              "files_hash"
+            ]
+          }
         ]
       },
       "export_post_request": {
@@ -1330,8 +1704,7 @@
       "CommentUpdateRequest": {
         "type": "object",
         "required": [
-          "id",
-          "text"
+          "id"
         ],
         "properties": {
           "id": {
@@ -1341,8 +1714,22 @@
           },
           "text": {
             "type": "string",
-            "minLength": 1,
-            "description": "Новый текст комментария"
+            "description": "Если поле пропущено, текст сохраняется. Пустой текст допустим, если после изменения остаётся хотя бы одно вложение."
+          },
+          "files_hash": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{48}$",
+            "description": "Одноразовый идентификатор партии из attachments.upload. Действует для пользователя, который загрузил файлы."
+          },
+          "remove_attachment_ids": {
+            "type": "array",
+            "maxItems": 100,
+            "uniqueItems": true,
+            "items": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "ID вложений, принадлежащих редактируемому объекту."
           }
         }
       }

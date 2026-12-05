@@ -58,12 +58,43 @@ class tasksTaskconnectPluginAttachments
             throw new waException('Upload batch not found or already used.', 400);
         }
         try {
+            if (!waFiles::listdir($claimedPath)) {
+                throw new waException('Upload batch contains no files.', 400);
+            }
             return $save($claimed);
         } finally {
             clearstatcache(true, $claimedPath);
             if (is_dir($claimedPath)) {
                 rename($claimedPath, $path);
             }
+        }
+    }
+
+    public static function forRemoval(tasksTaskconnectPluginInput $input, int $taskId, ?int $commentId): array
+    {
+        $ids = $input->value('remove_attachment_ids') ?? [];
+        if (!is_array($ids) || count($ids) > 100) {
+            throw new waException('Expected up to 100 attachment IDs.', 400);
+        }
+        $files = [];
+        $model = new tasksAttachmentModel();
+        foreach ($ids as $id) {
+            $id = (new tasksTaskconnectPluginInput(['id' => $id]))->id('id');
+            $file = $model->getById($id);
+            if (!$file || (int) $file['task_id'] !== $taskId || (int) $file['log_id'] !== ($commentId ?? 0)) {
+                throw new waException('Attachment not found on this task or comment.', 404);
+            }
+            $files[$id] = $file;
+        }
+        return $files;
+    }
+
+    public static function remove(array $files): void
+    {
+        $model = new tasksAttachmentModel();
+        foreach ($files as $file) {
+            waFiles::delete(tasksHelper::getAttachPath($file));
+            $model->deleteByField(['id' => $file['id'], 'task_id' => $file['task_id'], 'log_id' => $file['log_id']]);
         }
     }
 

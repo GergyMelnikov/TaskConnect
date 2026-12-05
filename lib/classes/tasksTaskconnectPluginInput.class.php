@@ -18,6 +18,16 @@ class tasksTaskconnectPluginInput
         return $value;
     }
 
+    public function has(string $name): bool
+    {
+        return array_key_exists($name, $this->data);
+    }
+
+    public function value(string $name): mixed
+    {
+        return $this->data[$name] ?? null;
+    }
+
     public function requiredText(string $name, int $maxLength): string
     {
         $value = trim($this->string($name, '', $maxLength));

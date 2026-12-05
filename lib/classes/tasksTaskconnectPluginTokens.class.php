@@ -16,8 +16,11 @@ class tasksTaskconnectPluginTokens extends waModel
     public const PERMISSIONS = [
         'read' => 'Чтение задач, комментариев и вложений',
         'create' => 'Создание задач',
+        'edit_task' => 'Редактирование задач, назначенных на меня',
+        'edit_other_task' => 'Редактирование задач, не назначенных на меня',
         'comment' => 'Добавление комментариев',
         'edit_comment' => 'Редактирование своих комментариев',
+        'delete_comment' => 'Удаление своих комментариев',
         'upload' => 'Загрузка файлов',
         'forward' => 'Назначение и пересылка задач',
         'export' => 'Экспорт в ZIP',
