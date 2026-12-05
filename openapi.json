@@ -100,7 +100,8 @@
     "/me": {
       "get": {
         "operationId": "me",
-        "summary": "Владелец токена",
+        "summary": "Проверить токен и получить профиль его владельца",
+        "description": "Возвращает владельца, разрешения и ограничения текущего Bearer-токена. Права на конкретные задачи проверяются при выполнении каждой операции.",
         "responses": {
           "200": {
             "description": "Успех",
@@ -112,10 +113,30 @@
                     "contact_id": {
                       "type": "integer",
                       "minimum": 1
+                    },
+                    "full_name": {"type": "string", "description": "ФИО владельца токена."},
+                    "photo_url": {"type": "string", "format": "uri", "description": "Абсолютный URL миниатюры 32×32. Если фото отсутствует, используется стандартный юзерпик."},
+                    "permissions": {
+                      "type": "array",
+                      "items": {"type": "string"},
+                      "example": ["read", "create", "edit_comment"]
+                    },
+                    "restrictions": {
+                      "type": "object",
+                      "description": "Ограничения токена. Отсутствие ключа означает отсутствие ограничения токена по этому полю.",
+                      "properties": {
+                        "project_id": {"type": "array", "items": {"type": "integer"}},
+                        "milestone_id": {"type": "array", "items": {"type": "integer"}},
+                        "assigned_contact_id": {"type": "array", "items": {"type": "integer"}}
+                      }
                     }
                   },
                   "required": [
-                    "contact_id"
+                    "contact_id",
+                    "full_name",
+                    "photo_url",
+                    "permissions",
+                    "restrictions"
                   ]
                 }
               }

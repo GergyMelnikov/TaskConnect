@@ -75,7 +75,7 @@ class tasksTaskconnectPluginApi
                 $status = 201;
             } elseif ($method === 'get') {
                 $data = match ($action) {
-                    'me' => ['contact_id' => wa()->getUser()->getId()],
+                    'me' => $this->getTokenProfile($permissions, $restrictions),
                     'catalog' => $this->getCatalog($restrictions),
                     'tasks.get' => $this->getTask($restrictions),
                     default => $this->getTasks($action, waRequest::get(), $restrictions),
@@ -130,6 +130,21 @@ class tasksTaskconnectPluginApi
             $value = $value->jsonSerialize();
         }
         return is_array($value) ? array_map([$this, 'serialize'], $value) : $value;
+    }
+
+    private function getTokenProfile(array $permissions, array $restrictions): array
+    {
+        $user = wa()->getUser();
+        $id = (int) $user->getId();
+        $profile = $this->metadata->person(['id' => $id, 'name' => $user->getName()]);
+
+        return [
+            'contact_id' => $id,
+            'full_name' => $profile['full_name'],
+            'photo_url' => $profile['photo_url'],
+            'permissions' => array_values(array_intersect($permissions, array_keys(tasksTaskconnectPluginTokens::PERMISSIONS))),
+            'restrictions' => (object) $restrictions,
+        ];
     }
 
     private function getCatalog(array $restrictions): array
