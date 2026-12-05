@@ -147,6 +147,35 @@
         }
       }
     },
+    "/catalog": {
+      "get": {
+        "operationId": "catalog",
+        "summary": "Доступные проекты, этапы, пользователи и статусы",
+        "responses": {
+          "200": {
+            "description": "Справочники в пределах прав пользователя и ограничений токена",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["projects", "scopes", "users", "statuses"],
+                  "properties": {
+                    "projects": {"type": "array", "items": {"$ref": "#/components/schemas/Project"}},
+                    "scopes": {"type": "array", "items": {"$ref": "#/components/schemas/Scope"}},
+                    "users": {"type": "array", "items": {"$ref": "#/components/schemas/Contact"}},
+                    "statuses": {"type": "array", "items": {"$ref": "#/components/schemas/CatalogItem"}}
+                  }
+                }
+              }
+            }
+          },
+          "401": {"$ref": "#/components/responses/Error401"},
+          "403": {"$ref": "#/components/responses/Error403"},
+          "429": {"$ref": "#/components/responses/Error429"},
+          "500": {"$ref": "#/components/responses/Error500"}
+        }
+      }
+    },
     "/tasks.mine": {
       "get": {
         "operationId": "tasks.mine",
@@ -926,6 +955,41 @@
       }
     },
     "schemas": {
+      "CatalogItem": {
+        "type": "object",
+        "required": ["id", "name"],
+        "properties": {
+          "id": {"type": "integer"},
+          "name": {"type": "string"}
+        }
+      },
+      "Project": {
+        "type": "object",
+        "nullable": true,
+        "properties": {
+          "id": {"type": "integer"},
+          "name": {"type": "string"},
+          "icon": {"type": "string", "description": "Код встроенной иконки или значение пользовательской иконки из Tasks."},
+          "icon_url": {"type": "string", "nullable": true, "description": "URL изображения для пользовательской иконки."},
+          "color": {"type": "string", "nullable": true}
+        }
+      },
+      "Scope": {
+        "type": "object",
+        "nullable": true,
+        "description": "Иконка и цвет берутся из доступного основного проекта скоупа.",
+        "properties": {
+          "id": {"type": "integer"},
+          "name": {"type": "string"},
+          "project_id": {"type": "integer"},
+          "icon": {"type": "string", "nullable": true},
+          "icon_url": {"type": "string", "nullable": true},
+          "color": {"type": "string", "nullable": true},
+          "start_date": {"type": "string", "format": "date", "nullable": true},
+          "end_date": {"type": "string", "format": "date", "nullable": true},
+          "due_date": {"type": "string", "format": "date", "nullable": true}
+        }
+      },
       "Error": {
         "type": "object",
         "properties": {
@@ -973,6 +1037,12 @@
             "type": "integer",
             "minimum": 1
           },
+          "project": {
+            "$ref": "#/components/schemas/Project"
+          },
+          "milestone": {
+            "$ref": "#/components/schemas/Scope"
+          },
           "number": {
             "type": "integer"
           },
@@ -1003,8 +1073,13 @@
             "$ref": "#/components/schemas/Contact"
           },
           "assigned_contact": {
-            "type": "object",
-            "nullable": true
+            "$ref": "#/components/schemas/Contact"
+          },
+          "assignment_creator_contact": {
+            "$ref": "#/components/schemas/Contact"
+          },
+          "visavis_contact": {
+            "$ref": "#/components/schemas/Contact"
           },
           "attachments": {
             "type": "array",
@@ -1054,8 +1129,7 @@
             "$ref": "#/components/schemas/Contact"
           },
           "assigned_contact": {
-            "type": "object",
-            "nullable": true
+            "$ref": "#/components/schemas/Contact"
           },
           "create_datetime": {
             "type": "string",
@@ -1231,6 +1305,7 @@
       },
       "Contact": {
         "type": "object",
+        "nullable": true,
         "description": "Пользователь или контакт Tasks",
         "properties": {
           "id": {
@@ -1239,9 +1314,13 @@
           "name": {
             "type": "string"
           },
+          "full_name": {
+            "type": "string"
+          },
           "photo_url": {
             "type": "string",
-            "nullable": true
+            "nullable": true,
+            "description": "URL миниатюры 32×32 или стандартной иконки контакта."
           },
           "is_me": {
             "type": "boolean"

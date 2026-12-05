@@ -6,6 +6,7 @@ class tasksTaskconnectPluginApi
         'methods' => [null, ['get']],
         'export' => ['export', ['get', 'post']],
         'me' => [null, ['get']],
+        'catalog' => [null, ['get']],
         'tasks.mine' => ['read', ['get']],
         'tasks.list' => ['read', ['get']],
         'tasks.get' => ['read', ['get']],
@@ -20,6 +21,7 @@ class tasksTaskconnectPluginApi
 
     private $contactId;
     private $taskId;
+    private $metadata;
 
     public static function endpoint(): string
     {
@@ -54,6 +56,7 @@ class tasksTaskconnectPluginApi
         $status = 200;
         try {
             $restrictions = $this->authenticate($permission);
+            $this->metadata = new tasksTaskconnectPluginMetadata($restrictions);
             if ($action === 'export') {
                 $this->export($method, $restrictions);
                 $status = wa()->getResponse()->getStatus();
@@ -71,6 +74,7 @@ class tasksTaskconnectPluginApi
             } elseif ($method === 'get') {
                 $data = match ($action) {
                     'me' => ['contact_id' => wa()->getUser()->getId()],
+                    'catalog' => $this->getCatalog($restrictions),
                     'tasks.get' => $this->getTask($restrictions),
                     default => $this->getTasks($action, waRequest::get(), $restrictions),
                 };
@@ -97,25 +101,72 @@ class tasksTaskconnectPluginApi
 
     private function sendJson($data, int $status): void
     {
-        $json = json_encode($this->attachmentUrls($data), JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+        $json = json_encode($this->serialize($data), JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
         wa()->getResponse()->setStatus($status)
             ->addHeader('Content-Type', 'application/json; charset=utf-8')->sendHeaders();
         echo $json;
     }
 
-    private function attachmentUrls($value)
+    private function serialize($value)
     {
         if ($value instanceof tasksApiAttachmentDto) {
             $data = $value->jsonSerialize();
             $url = self::endpoint() . '?action=attachments.download&id=' . $data['id'];
             $data['download_url'] = $url;
             $data['preview_url'] = $data['is_image'] ? $url : null;
-            return $data;
-        }
-        if ($value instanceof JsonSerializable) {
+            $value = $data;
+        } elseif ($value instanceof tasksApiProjectDto) {
+            $data = $value->jsonSerialize();
+            $value = $this->metadata->project($data) + $data;
+        } elseif ($value instanceof tasksApiMilestoneDto) {
+            $data = $value->jsonSerialize();
+            $value = $this->metadata->scope($data) + $data;
+        } elseif ($value instanceof tasksApiContactDto) {
+            $value = $this->metadata->person($value->jsonSerialize());
+        } elseif ($value instanceof JsonSerializable) {
             $value = $value->jsonSerialize();
         }
-        return is_array($value) ? array_map([$this, 'attachmentUrls'], $value) : $value;
+        return is_array($value) ? array_map([$this, 'serialize'], $value) : $value;
+    }
+
+    private function getCatalog(array $restrictions): array
+    {
+        $catalog = ['projects' => [], 'scopes' => [], 'users' => [], 'statuses' => []];
+        $scopes = [];
+        $users = [];
+        $statuses = [];
+        $milestoneModel = new tasksMilestoneProjectsModel();
+        $team = new tasksTeamGetter();
+        foreach (tasksHelper::getProjects() as $id => $project) {
+            $id = (int) $id;
+            if (isset($restrictions['project_id']) && !in_array($id, $restrictions['project_id'], true)) {
+                continue;
+            }
+            $catalog['projects'][] = [
+                'id' => $id,
+                'name' => $project['name'],
+            ] + $this->metadata->project($project);
+            $scopes += $milestoneModel->getMilestonesByProjectId($id);
+            $users += $team->getTeam(new taskTeamGetterParamsDto($id, false));
+            $statuses += tasksHelper::getStatuses($id);
+        }
+
+        foreach ($scopes as $id => $scope) {
+            if (!isset($restrictions['milestone_id']) || in_array((int) $id, $restrictions['milestone_id'], true)) {
+                $catalog['scopes'][] = ['id' => (int) $id, 'name' => $scope['name']] + $this->metadata->scope($scope);
+            }
+        }
+        foreach ($users as $id => $user) {
+            if ($user['is_user'] > 0 && (!isset($restrictions['assigned_contact_id'])
+                || in_array((int) $id, $restrictions['assigned_contact_id'], true))
+            ) {
+                $catalog['users'][] = $this->metadata->person(['id' => (int) $id, 'name' => $user['name']], $user);
+            }
+        }
+        foreach ($statuses as $id => $status) {
+            $catalog['statuses'][] = ['id' => (int) $id, 'name' => $status['name']];
+        }
+        return $catalog;
     }
 
     private function getTask(array $restrictions): tasksApiTaskDto
